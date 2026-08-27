@@ -30,5 +30,18 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- dpm set-active-admin only finds an admin that is declared here, holds
+             BIND_DEVICE_ADMIN and answers DEVICE_ADMIN_ENABLED. -->
+        <receiver android:name=".AdminReceiver"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true">
+            <meta-data android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+        <!-- target of the morning screen-on alarm; an undeclared receiver never gets the broadcast -->
+        <receiver android:name=".WakeReceiver" android:exported="false" />
     </application>
 </manifest>
