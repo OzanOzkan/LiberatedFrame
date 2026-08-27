@@ -5,11 +5,12 @@ import android.graphics.BitmapFactory;
 import android.os.Handler;
 
 import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -41,7 +42,9 @@ public class SyncEngine {
     private static final float MAX_CROP_LOSS = 0.20f; // crop only if it discards <=20% of the photo (fills 4:3, letterboxes portraits)
     private static final String USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
-    private static final int MAX_PAGE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_PAGE_CHARS = 16 * 1024 * 1024;
+    private static final int CHUNK = 32 * 1024;
+    private static final int TAIL = 1024; // >= longest photo URL, so none is split across chunks
 
     private final File dir;
     private final SharedPreferences prefs;
@@ -66,10 +69,13 @@ public class SyncEngine {
                 try {
                     changed = doSync();
                     msg = "OK";
-                } catch (Exception e) {
-                    msg = "sync error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+                } catch (Throwable t) {
+                    // Throwable, and released in finally, because an OutOfMemoryError used to
+                    // kill this thread with running still true and syncing then stopped for good.
+                    msg = "sync error: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                } finally {
+                    running = false;
                 }
-                running = false;
                 final String fmsg = msg;
                 final boolean fchanged = changed;
                 main.post(new Runnable() {
@@ -84,10 +90,7 @@ public class SyncEngine {
         if (album.isEmpty()) throw new IllegalStateException("no album configured");
         if (!dir.exists()) dir.mkdirs();
 
-        String html = httpGetString(album);
-        Matcher m = PHOTO_URL.matcher(html);
-        Set<String> urls = new LinkedHashSet<>();
-        while (m.find()) urls.add(m.group());
+        Set<String> urls = fetchPhotoUrls(album);
         if (urls.isEmpty()) throw new IllegalStateException("no photos parsed (fail-closed, keeping local)");
 
         boolean changed = false;
@@ -132,7 +135,9 @@ public class SyncEngine {
     /** Fill the screen only when cropping loses little of the photo; otherwise letterbox it whole. */
     private String smartSuffix(String url) {
         try {
-            File probe = File.createTempFile("probe", ".jpg", dir);
+            // .tmp and not .jpg, because the slideshow lists *.jpg straight out of this
+            // directory, so a probe left behind by a kill mid sync showed up as a photo.
+            File probe = File.createTempFile("probe", ".tmp", dir);
             try {
                 downloadTo(url + SUFFIX_PROBE, probe);
                 BitmapFactory.Options o = new BitmapFactory.Options();
@@ -150,21 +155,45 @@ public class SyncEngine {
         }
     }
 
-    private String httpGetString(String url) throws Exception {
+    /**
+     * Scan the album page for photo URLs as it streams in. Buffering the whole page and
+     * turning it into one String cost ~3x its size in peak heap, which is a real risk on a
+     * 1 GB frame that is also holding two full-screen bitmaps.
+     */
+    private Set<String> fetchPhotoUrls(String url) throws Exception {
+        Set<String> urls = new LinkedHashSet<>();
         HttpURLConnection c = open(url);
-        try (InputStream in = new BufferedInputStream(c.getInputStream())) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n, total = 0;
-            while ((n = in.read(buf)) > 0) {
+        try (Reader r = new InputStreamReader(new BufferedInputStream(c.getInputStream()), "UTF-8")) {
+            StringBuilder win = new StringBuilder(CHUNK + TAIL);
+            char[] buf = new char[CHUNK];
+            long total = 0;
+            int n;
+            while ((n = r.read(buf)) != -1) {
+                if (n == 0) continue;
                 total += n;
-                if (total > MAX_PAGE_BYTES) break;
-                out.write(buf, 0, n);
+                if (total > MAX_PAGE_CHARS) break; // drop the chunk whole, never mid-URL
+                win.append(buf, 0, n);
+                harvest(win, urls, false);
             }
-            return out.toString("UTF-8");
+            harvest(win, urls, true);
         } finally {
             c.disconnect();
         }
+        return urls;
+    }
+
+    /** Take the complete matches out of the window, keep only what could still start one. */
+    private static void harvest(StringBuilder win, Set<String> out, boolean eof) {
+        Matcher m = PHOTO_URL.matcher(win);
+        int keepFrom = -1, consumed = 0;
+        while (m.find()) {
+            if (!eof && m.end() == win.length()) { keepFrom = m.start(); break; } // continues next chunk
+            out.add(m.group());
+            consumed = m.end();
+        }
+        if (eof) { win.setLength(0); return; }
+        if (keepFrom < 0) keepFrom = Math.max(consumed, win.length() - TAIL);
+        if (keepFrom > 0) win.delete(0, keepFrom);
     }
 
     private void downloadTo(String url, File target) throws Exception {
@@ -173,7 +202,7 @@ public class SyncEngine {
              OutputStream out = new FileOutputStream(target)) {
             byte[] buf = new byte[16384];
             int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
         } finally {
             c.disconnect();
         }
@@ -182,6 +211,8 @@ public class SyncEngine {
     private HttpURLConnection open(String url) throws Exception {
         // follow redirects manually so cross-host hops (goo.gl -> photos.google.com) always work
         String current = url;
+        boolean secure = isHttps(current);
+        requireHttp(current);
         for (int hop = 0; hop < 6; hop++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
             c.setInstanceFollowRedirects(false);
@@ -193,7 +224,13 @@ public class SyncEngine {
                 String loc = c.getHeaderField("Location");
                 c.disconnect();
                 if (loc == null) throw new IllegalStateException("redirect without location");
-                current = new URL(new URL(current), loc).toString();
+                String next = new URL(new URL(current), loc).toString();
+                // Location is resolved against the current URL, so it can change the scheme.
+                // A file:/ hop used to blow up on the cast below, and an https -> http hop
+                // used to silently put the album fetch on the wire in the clear.
+                requireHttp(next);
+                if (secure && !isHttps(next)) throw new IllegalStateException("refusing https -> http redirect");
+                current = next;
                 continue;
             }
             if (code != 200) {
@@ -203,6 +240,13 @@ public class SyncEngine {
             return c;
         }
         throw new IllegalStateException("too many redirects");
+    }
+
+    private static boolean isHttps(String u) { return u.regionMatches(true, 0, "https://", 0, 8); }
+
+    private static void requireHttp(String u) throws Exception {
+        if (!isHttps(u) && !u.regionMatches(true, 0, "http://", 0, 7))
+            throw new IllegalStateException("only http/https links are supported");
     }
 
     private static String md5_16(String s) throws Exception {
