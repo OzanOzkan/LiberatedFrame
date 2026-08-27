@@ -40,8 +40,8 @@ Google Photos app ──> shared album ("anyone with the link")
 - **Fail-closed:** if the album page can't be fetched or parsed (network down, Google changed
   the page format), local photos are left untouched — the frame never goes blank.
 - **Pixel-exact:** photos are downloaded at exactly the panel resolution via Google's
-  high-quality scaler (`=w1280-h800-p`), so the frame displays them 1:1 with zero client-side
-  resampling.
+  high-quality scaler (`=w<width>-h<height>-p`, read from the frame's own display at
+  startup), so the frame displays them 1:1 with zero client-side resampling.
 - **Self-healing:** the app registers as the device's home app; every power cycle boots straight
   back into the slideshow.
 
