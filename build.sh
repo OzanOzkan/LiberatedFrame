@@ -22,9 +22,14 @@ KS_PASS="${KEYSTORE_PASS:-albumframe}"
 
 rm -rf obj obj.jar dexout out; mkdir -p obj dexout out
 
+echo "== aapt2 compile =="
+# res/xml/device_admin.xml has to be a compiled resource, because the manifest
+# points the device admin receiver at @xml/device_admin and link resolves it here.
+"$BT/aapt2" compile --dir res -o out/res.zip
+
 echo "== aapt2 link =="
 "$BT/aapt2" link -o out/base.apk --manifest AndroidManifest.xml -I "$PLAT" \
-  --min-sdk-version 23 --target-sdk-version 23
+  --min-sdk-version 23 --target-sdk-version 23 out/res.zip
 
 echo "== javac =="
 javac --release 8 -Xlint:-options -cp "$PLAT" -d obj $(find src -name '*.java')
@@ -47,7 +52,7 @@ if [ ! -f release.keystore ]; then
 fi
 "$BT/apksigner" sign --ks release.keystore --ks-pass "pass:$KS_PASS" \
   --out out/liberatedframe.apk out/aligned.apk
-rm -f out/base.apk out/unsigned.apk out/aligned.apk out/liberatedframe.apk.idsig
+rm -f out/base.apk out/res.zip out/unsigned.apk out/aligned.apk out/liberatedframe.apk.idsig
 
 echo "== done =="
 ls -la out/liberatedframe.apk
