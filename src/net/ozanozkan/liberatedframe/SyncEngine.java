@@ -32,12 +32,7 @@ public class SyncEngine {
 
     private static final Pattern PHOTO_URL =
             Pattern.compile("https://lh3\\.googleusercontent\\.com/pw/[A-Za-z0-9_-]+");
-    // exact screen size, scaled/cropped by Google's high-quality resampler so the
-    // frame displays 1:1 with no client-side rescaling (-p = subject-aware crop)
-    private static final String SUFFIX_FILL = "=w1280-h800-p";
-    private static final String SUFFIX_FIT = "=w1280-h800";
     private static final String SUFFIX_PROBE = "=w64-h40"; // tiny fetch just to learn the aspect
-    private static final float SCREEN_ASPECT = 1280f / 800f;
     private static final float MAX_CROP_LOSS = 0.20f; // crop only if it discards <=20% of the photo (fills 4:3, letterboxes portraits)
     private static final String USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -47,13 +42,24 @@ public class SyncEngine {
     private final SharedPreferences prefs;
     private final Handler main;
     private final Listener listener;
+    private final int screenW, screenH;
+    // exact panel size, scaled/cropped by Google's high-quality resampler so the
+    // frame displays 1:1 with no client-side rescaling (-p = subject-aware crop)
+    private final String suffixFill, suffixFit;
+    private final float screenAspect;
     private volatile boolean running = false;
 
-    public SyncEngine(File dir, SharedPreferences prefs, Handler main, Listener listener) {
+    public SyncEngine(File dir, SharedPreferences prefs, Handler main, Listener listener,
+                      int screenW, int screenH) {
         this.dir = dir;
         this.prefs = prefs;
         this.main = main;
         this.listener = listener;
+        this.screenW = screenW;
+        this.screenH = screenH;
+        this.suffixFill = "=w" + screenW + "-h" + screenH + "-p";
+        this.suffixFit = "=w" + screenW + "-h" + screenH;
+        this.screenAspect = (float) screenW / screenH;
     }
 
     public void syncAsync() {
@@ -94,14 +100,15 @@ public class SyncEngine {
         String mode = prefs.getString("mode", "smart");
         Set<String> keep = new HashSet<>();
         for (String u : urls) {
-            String name = md5_16(u + "|" + mode + "|" + MAX_CROP_LOSS) + ".jpg"; // mode+threshold aware: tuning re-downloads
+            // mode, threshold and panel size are all in the key, so changing any of them re-downloads
+            String name = md5_16(u + "|" + mode + "|" + MAX_CROP_LOSS + "|" + screenW + "x" + screenH) + ".jpg";
             keep.add(name);
             File f = new File(dir, name);
             if (!f.exists()) {
                 File tmp = new File(dir, name + ".tmp");
                 try {
-                    String suffix = "fill".equals(mode) ? SUFFIX_FILL
-                            : "fit".equals(mode) ? SUFFIX_FIT
+                    String suffix = "fill".equals(mode) ? suffixFill
+                            : "fit".equals(mode) ? suffixFit
                             : smartSuffix(u);
                     downloadTo(u + suffix, tmp);
                     if (tmp.length() > 4096 && tmp.renameTo(f)) {
@@ -138,15 +145,15 @@ public class SyncEngine {
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inJustDecodeBounds = true;
                 BitmapFactory.decodeFile(probe.getAbsolutePath(), o);
-                if (o.outWidth <= 0 || o.outHeight <= 0) return SUFFIX_FIT;
+                if (o.outWidth <= 0 || o.outHeight <= 0) return suffixFit;
                 float aspect = (float) o.outWidth / o.outHeight;
-                float loss = 1f - Math.min(aspect, SCREEN_ASPECT) / Math.max(aspect, SCREEN_ASPECT);
-                return loss <= MAX_CROP_LOSS ? SUFFIX_FILL : SUFFIX_FIT;
+                float loss = 1f - Math.min(aspect, screenAspect) / Math.max(aspect, screenAspect);
+                return loss <= MAX_CROP_LOSS ? suffixFill : suffixFit;
             } finally {
                 probe.delete();
             }
         } catch (Exception e) {
-            return SUFFIX_FIT; // when unsure, show the whole photo
+            return suffixFit; // when unsure, show the whole photo
         }
     }
 

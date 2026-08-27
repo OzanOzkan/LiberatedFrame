@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
@@ -58,6 +59,8 @@ public class MainActivity extends Activity implements SyncEngine.Listener {
     private TextView infoText;
     private View blackView;
     private boolean displayAwake = true;
+    // the Denver PFF-1042 is 1280x800; other Frameo-style frames are not, so ask the panel
+    private int screenW = 1280, screenH = 800;
 
     private final Runnable schedTick = new Runnable() {
         public void run() {
@@ -91,6 +94,7 @@ public class MainActivity extends Activity implements SyncEngine.Listener {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         applyIntentConfig(getIntent());
+        readScreenSize();
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
@@ -132,7 +136,16 @@ public class MainActivity extends Activity implements SyncEngine.Listener {
             }
         });
 
-        sync = new SyncEngine(photoDir(), prefs, handler, this);
+        sync = new SyncEngine(photoDir(), prefs, handler, this, screenW, screenH);
+    }
+
+    /** Download size, decode size and the smart-crop threshold all follow the real panel. */
+    private void readScreenSize() {
+        try {
+            Point p = new Point();
+            getWindowManager().getDefaultDisplay().getRealSize(p);
+            if (p.x > 0 && p.y > 0) { screenW = p.x; screenH = p.y; }
+        } catch (Throwable ignored) {} // keep the 1280x800 default
     }
 
     @Override
@@ -221,7 +234,7 @@ public class MainActivity extends Activity implements SyncEngine.Listener {
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getAbsolutePath(), o);
             if (o.outWidth <= 0 || o.outHeight <= 0) return null;
-            int targetW = 1280, targetH = 800;
+            int targetW = screenW, targetH = screenH;
             int sample = 1;
             while (o.outWidth / (sample * 2) >= targetW && o.outHeight / (sample * 2) >= targetH) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options();
@@ -563,8 +576,8 @@ public class MainActivity extends Activity implements SyncEngine.Listener {
             long last = prefs.getLong("lastSync", 0);
             String when = last == 0 ? "never"
                     : new SimpleDateFormat("HH:mm", Locale.US).format(new Date(last));
-            infoText.setText(prefs.getInt("photoCount", 0) + " photos · last sync " + when
-                    + " · status: " + lastMessage);
+            infoText.setText(prefs.getInt("photoCount", 0) + " photos · " + screenW + "x" + screenH
+                    + " · last sync " + when + " · status: " + lastMessage);
             scrollWrap.setVisibility(View.VISIBLE);
             scrollWrap.bringToFront();
             scrollWrap.scrollTo(0, 0);
